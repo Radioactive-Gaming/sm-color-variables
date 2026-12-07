@@ -6,8 +6,6 @@
  *
  * Creates color macros to be included in SourceMod plugins.
 */
-#pragma semicolon 1
-#pragma newdecls required
 
 //////////////////////////////////////////////////////////////////////////////
 //
@@ -17,7 +15,7 @@
 #if defined _colorvariables_included
     #endinput
 #endif
-#define _colorvariables_included    "1.4.1"
+#define _colorvariables_included    "1.5.0"
 #define _CV_MAX_MESSAGE_LENGTH      1024
 #define _CV_MAX_VARIABLE_REDIRECTS  10
 #define _CV_CONFIG_DIRECTORY        "configs/colorvariables"
@@ -99,12 +97,14 @@ stock void CPrintToChat(int iClient, const char[] sMessage, any ...)
 
     if (iClient < 1 || iClient > MaxClients)
     {
-        ThrowError("Invalid client index %d", iClient);
+        g_iAuthor = 0;
+		ThrowError("Invalid client index %d", iClient);
     }
 
     if (!IsClientInGame(iClient))
     {
-        ThrowError("Client %d is not in game", iClient);
+        g_iAuthor = 0;
+		ThrowError("Client %d is not in game", iClient);
     }
 
     SetGlobalTransTarget(iClient);
@@ -234,6 +234,7 @@ stock void CReplyToCommand(int iClient, const char[] sMessage, any ...)
     {
         CRemoveColors(sBuffer, sizeof(sBuffer));
         PrintToConsole(iClient, "%s", sBuffer);
+		g_iAuthor = 0;
     }
     else
     {
@@ -312,7 +313,7 @@ stock void CShowActivity2(int iClient, const char[] sTag, const char[] sMessage,
     CAddWhiteSpace(sBuffer, sizeof(sBuffer));
     CAddWhiteSpace(sBufferTag, sizeof(sBufferTag));
 
-    ShowActivityEx(iClient, sBufferTag, " %s", sBuffer);
+    ShowActivity2(iClient, sBufferTag, " %s", sBuffer);
 }
 
 stock void CAddVariable(char[] sName, char[] sValue, bool bOnlySaveToConfig = false)
@@ -380,68 +381,80 @@ stock void CLoadPluginConfig(const char[] sPluginName, bool bAllowPrefix = true)
     }
 }
 
-stock void CLoadPluginVariables(const char[] sPluginName, const char[][] sVariables, int iVariablesCount, bool bAllowPrefix = true)
-{
-    if (Init() && iVariablesCount > 0)
-    {
-        char sConfig[PLATFORM_MAX_PATH];
-        strcopy(sConfig, sizeof(sConfig), sPluginName);
-        ReplaceStringEx(sConfig, sizeof(sConfig), ".smx", "");
-        BuildPath(Path_SM, sConfig, sizeof(sConfig), "%s/plugin.%s.cfg", _CV_CONFIG_DIRECTORY, sConfig);
-
-        if (!FileExists(sConfig))
-        {
-            LogError("Cannot load color variables from file '%s' - file doesn't exist!", sConfig);
-
-            return;
-        }
-
-        Handle hVariables = CreateTrie();
-        Handle hRedirect = CreateArray(64);
-        LoadConfigFile(hVariables, sConfig, hRedirect, bAllowPrefix);
-        SolveRedirects(hVariables, hRedirect);
-        ClearArray(hRedirect);
-
-        char sCode[64]; char sColor[64];
-
-        for (int i = 0; i < iVariablesCount; i++)
-        {
-            strcopy(sCode, sizeof(sCode), sVariables[i]);
-            StringToLower(sCode);
-
-            if (GetTrieString(hVariables, sCode, sColor, sizeof(sColor)))
-            {
-                SetTrieString(g_hColors, sCode, sColor);
-                PushArrayString(hRedirect, sCode);
-            }
-        }
-
-        SolveRedirects(g_hColors, hRedirect);
-        CloseHandle(hRedirect);
-        CloseHandle(hVariables);
-    }
-}
-
 stock void CRemoveColors(char[] sMsg, int iSize)
 {
     CProcessVariables(sMsg, iSize, true);
+
+    int iLen = strlen(sMsg);
+    int iOut = 0;
+
+    for (int i = 0; i < iLen; i++)
+    {
+        if (sMsg[i] == '\x07')
+        {
+            // Skip \x07 + up to 6 hex characters
+            int skip = 0;
+            while (skip < 6 && (i + 1 + skip) < iLen && IsCharHex(sMsg[i + 1 + skip]))
+            {
+                skip++;
+            }
+            i += skip;
+            continue;
+        }
+        if (sMsg[i] == '\x08')
+        {
+            // Skip \x08 + up to 8 hex characters
+            int skip = 0;
+            while (skip < 8 && (i + 1 + skip) < iLen && IsCharHex(sMsg[i + 1 + skip]))
+            {
+                skip++;
+            }
+            i += skip;
+            continue;
+        }
+        if (sMsg[i] >= '\x01' && sMsg[i] <= '\x10')
+        {
+            continue;
+        }
+
+        sMsg[iOut++] = sMsg[i];
+    }
+
+    sMsg[iOut] = '\0';
+}
+
+stock bool IsCharHex(int c)
+{
+    return ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'));
 }
 
 stock void CProcessVariables(char[] sMsg, int iSize, bool bRemoveColors = false)
 {
-    if (!Init())
+    if (!Init() || iSize <= 0)
     {
         return;
     }
 
-    char[] sOut = new char[iSize]; char[] sCode = new char[iSize]; char[] sColor = new char[iSize];
-    int iOutPos = 0; int iCodePos = -1;
+    char[] sOut = new char[iSize];
+    char[] sCode = new char[iSize];
+    char[] sColor = new char[iSize];
+    int iOutPos = 0;
+    int iCodePos = -1;
     int iMsgLen = strlen(sMsg);
 
     for (int i = 0; i < iMsgLen; i++)
     {
         if (sMsg[i] == '{')
         {
+            // Flush any incomplete '{' buffer before starting a new tag
+            if (iCodePos > -1)
+            {
+                for (int j = 0; j < iCodePos && iOutPos + 1 < iSize; j++)
+                {
+                    sOut[iOutPos++] = sCode[j];
+                }
+                sOut[iOutPos] = '\0';
+            }
             iCodePos = 0;
         }
 
@@ -450,7 +463,7 @@ stock void CProcessVariables(char[] sMsg, int iSize, bool bRemoveColors = false)
             sCode[iCodePos] = sMsg[i];
             sCode[iCodePos + 1] = '\0';
 
-            if (sMsg[i] == '}' || i == iMsgLen - 1)
+            if (sMsg[i] == '}')
             {
                 strcopy(sCode, strlen(sCode) - 1, sCode[1]);
                 StringToLower(sCode);
@@ -459,19 +472,23 @@ stock void CProcessVariables(char[] sMsg, int iSize, bool bRemoveColors = false)
                 {
                     if (!bRemoveColors)
                     {
-                        StrCat(sOut, iSize, sColor);
-                        iOutPos += strlen(sColor);
+                        iOutPos += strcopy(sOut[iOutPos], iSize - iOutPos, sColor);
                     }
                 }
                 else
                 {
-                    Format(sOut, iSize, "%s{%s}", sOut, sCode);
-                    iOutPos += strlen(sCode) + 2;
+                    iOutPos += Format(sOut[iOutPos], iSize - iOutPos, "{%s}", sCode);
                 }
 
                 iCodePos = -1;
-                strcopy(sCode, iSize, "");
-                strcopy(sColor, iSize, "");
+                sCode[0] = '\0';
+                sColor[0] = '\0';
+            }
+            else if (i == iMsgLen - 1)
+            {
+                // Unclosed '{' at the end of the string: copy literally
+                iOutPos += strcopy(sOut[iOutPos], iSize - iOutPos, sCode);
+                iCodePos = -1;
             }
             else
             {
@@ -481,8 +498,12 @@ stock void CProcessVariables(char[] sMsg, int iSize, bool bRemoveColors = false)
             continue;
         }
 
-        sOut[iOutPos] = sMsg[i];
-        iOutPos++;
+        if (iOutPos + 1 >= iSize)
+        {
+            break;
+        }
+
+        sOut[iOutPos++] = sMsg[i];
         sOut[iOutPos] = '\0';
     }
 
@@ -499,13 +520,17 @@ stock bool CGetColor(const char[] sName, char[] sColor, int iColorSize)
     if (sName[0] == '@')
     {
         int iSpace;
-        char sData[64]; char m_sName[64];
+        char sData[64];
+        char m_sName[64];
         strcopy(m_sName, sizeof(m_sName), sName[1]);
 
-        if ((iSpace = FindCharInString(m_sName, ' ')) != -1 && (iSpace + 1 < strlen(m_sName)))
+        if ((iSpace = FindCharInString(m_sName, ' ')) != -1)
         {
-            strcopy(m_sName, iSpace + 1, m_sName);
-            strcopy(sData, sizeof(sData), m_sName[iSpace + 1]);
+            if (iSpace + 1 < strlen(m_sName))
+            {
+                strcopy(sData, sizeof(sData), m_sName[iSpace + 1]);
+            }
+            m_sName[iSpace] = '\0';
         }
 
         Call_StartForward(g_hForwardedVariable);
@@ -520,20 +545,21 @@ stock bool CGetColor(const char[] sName, char[] sColor, int iColorSize)
         {
             return true;
         }
-
     }
     else if (sName[0] == '#')
     {
-        if (strlen(sName) == 7)
+        int iLen = strlen(sName);
+        if (iLen == 7 || iLen == 9)
         {
-            Format(sColor, iColorSize, "\x07%s", sName[1]);
+            for (int i = 1; i < iLen; i++)
+            {
+                if (!IsCharHex(sName[i]))
+                {
+                    return false;
+                }
+            }
 
-            return true;
-        }
-        if (strlen(sName) == 9)
-        {
-            Format(sColor, iColorSize, "\x08%s", sName[1]);
-
+            Format(sColor, iColorSize, "%c%s", (iLen == 9) ? '\x08' : '\x07', sName[1]);
             return true;
         }
     }
@@ -813,7 +839,10 @@ stock bool Init()
         g_bSkipPlayers[iClient] = false;
     }
 
-    g_hForwardedVariable = CreateGlobalForward("COnForwardedVariable", ET_Ignore, Param_String, Param_String, Param_Cell, Param_String, Param_Cell);
+    if (g_hForwardedVariable == INVALID_HANDLE)
+	{
+		g_hForwardedVariable = CreateGlobalForward("COnForwardedVariable", ET_Ignore, Param_String, Param_String, Param_Cell, Param_String, Param_Cell);
+	}
 
     LoadColors();
     g_bInit = true;
@@ -890,7 +919,17 @@ stock void LoadConfigFile(Handle hTrie, char[] sPath, Handle hRedirect, bool bAl
         {
             if (sColor[1] == '#')
             {
-                Format(sColor, sizeof(sColor), "\x07%s", sColor[1]);
+                int iLen = strlen(sColor);
+                if (iLen == 9)
+                {
+                    strcopy(sColor, iLen - 2, sColor[2]);
+                    Format(sColor, sizeof(sColor), "\x07%s", sColor);
+                }
+                else if (iLen == 11)
+                {
+                    strcopy(sColor, iLen - 2, sColor[2]);
+                    Format(sColor, sizeof(sColor), "\x08%s", sColor);
+                }
             }
             else
             {
@@ -1219,11 +1258,11 @@ stock void AddPrefixAndDefaultColor(char[] sMessage, int iSize, char[] sDefaultC
     }
 }
 
-stock void SendPlayerMessage(int iClient, char[] sMessage, int iAuthor  = 0)
+stock void SendPlayerMessage(int iClient, char[] sMessage, int iAuthor = 0)
 {
     if (iAuthor < 1 || iAuthor > MaxClients || !IsClientInGame(iAuthor))
     {
-        PrintToChat(iClient, sMessage);
+        PrintToChat(iClient, "%s", sMessage);
 
         if (iAuthor != 0)
         {
